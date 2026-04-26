@@ -11,7 +11,66 @@ function extractLeadFields(text = "") {
   };
 }
 
-export default function handler(req, res) {
+function normalizePhone(phone) {
+  if (!phone) return null;
+
+  let digits = phone.replace(/\D/g, "");
+
+  if (!digits.startsWith("55")) {
+    digits = "55" + digits;
+  }
+
+  return `+${digits}`;
+}
+
+async function sendToRapidPro(lead) {
+  const rapidproBaseUrl = process.env.RAPIDPRO_BASE_URL;
+  const rapidproToken = process.env.RAPIDPRO_API_TOKEN;
+  const flowUuid = process.env.RAPIDPRO_FLOW_UUID;
+
+  const phone = normalizePhone(lead.phone);
+
+  if (!rapidproBaseUrl || !rapidproToken || !flowUuid) {
+    console.error("RapidPro env vars missing");
+    return;
+  }
+
+  if (!phone || !lead.name) {
+    console.log("Lead incomplete, not sent to RapidPro:", lead);
+    return;
+  }
+
+  const payload = {
+    flow: flowUuid,
+    urns: [`tel:${phone}`],
+    extra: {
+      name: lead.name,
+      email: lead.email,
+      source: "messenger",
+      raw_text: lead.raw_text
+    }
+  };
+
+  try {
+    const response = await fetch(`${rapidproBaseUrl}/api/v2/flow_starts.json`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Token ${rapidproToken}`
+      },
+      body: JSON.stringify(payload)
+    });
+
+    const data = await response.json();
+
+    console.log("RapidPro status:", response.status);
+    console.log("RapidPro response:", JSON.stringify(data, null, 2));
+  } catch (error) {
+    console.error("Error sending to RapidPro:", error);
+  }
+}
+
+export default async function handler(req, res) {
   const VERIFY_TOKEN = process.env.VERIFY_TOKEN || "facilitta_token";
 
   if (req.method === "GET") {
@@ -30,8 +89,6 @@ export default function handler(req, res) {
     console.log("Webhook received:");
     console.log(JSON.stringify(req.body, null, 2));
 
-    const parsedEvents = [];
-
     const entries = req.body.entry || [];
 
     for (const entry of entries) {
@@ -43,27 +100,15 @@ export default function handler(req, res) {
         if (text) {
           const lead = extractLeadFields(text);
 
-          parsedEvents.push({
-            type: "messenger_message",
-            page_id: entry.id || null,
-            sender_id: event.sender?.id || null,
-            recipient_id: event.recipient?.id || null,
-            timestamp: event.timestamp || null,
-            message_text: text,
-            lead
-          });
-
           console.log("Parsed lead:");
           console.log(JSON.stringify(lead, null, 2));
+
+          await sendToRapidPro(lead);
         }
       }
     }
 
-    return res.status(200).json({
-      success: true,
-      count: parsedEvents.length,
-      events: parsedEvents
-    });
+    return res.status(200).json({ success: true });
   }
 
   return res.status(405).json({ error: "Method not allowed" });
